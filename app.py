@@ -19,6 +19,8 @@ if (APP / "config.json").exists():
 LIB = Path(CFG["library"]).resolve()
 TMP = APP / "tmp"
 HISTORY = APP / "history.json"
+TRASH = APP / "trash"  # removed songs land here, never deleted
+STAMP = APP / "last-update"
 YTDLP = [sys.executable, str(APP / "bin/yt-dlp"), "--ignore-config", "--no-warnings",
          "--ies", "default,-generic", "--socket-timeout", "20"]
 if (APP / "bin/deno").exists():  # JavaScript runtime that YouTube needs
@@ -109,6 +111,73 @@ def read_tags(path):
         return {}
 
 
+# ---------- what we already have ----------
+def norm(text):
+    text = re.sub(r"[\(\[][^)\]]*(official|video|audio|lyric|remaster)[^)\]]*[\)\]]", "", str(text or ""), flags=re.I)
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
+def library_songs():
+    """(artist, title) of every song, going by folder and file names."""
+    songs = []
+    for f in LIB.rglob("*"):
+        if f.suffix[1:].lower() in AUDIO and not f.name.startswith("."):
+            title = re.sub(r"^\d{1,3}\s*[-.]\s*", "", f.stem)
+            parts = f.relative_to(LIB).parts
+            artist = parts[0] if len(parts) > 1 else ""
+            if not artist and " - " in title:
+                artist, title = title.split(" - ", 1)
+            songs.append((norm(artist), norm(title)))
+    return songs
+
+
+def have(songs, text):
+    text = f" {norm(text)} "
+    return any(a and t and f" {a} " in text and f" {t} " in text for a, t in songs)
+
+
+# ---------- updates ----------
+def update_downloader():
+    out = run([sys.executable, str(APP / "bin/yt-dlp"), "--ignore-config", "-U"], 300).decode()
+    if (APP / "bin/deno").exists():
+        run([str(APP / "bin/deno"), "upgrade"], 600)
+    STAMP.touch()
+    return "up to date" in out
+
+
+def weekly_update():
+    time.sleep(300)
+    while True:
+        if not STAMP.exists() or time.time() - STAMP.stat().st_mtime > 7 * 86400:
+            try:
+                update_downloader()
+            except Exception as e:
+                sys.stderr.write(f"weekly update failed: {e!r}\n")
+        time.sleep(6 * 3600)
+
+
+def history():
+    return json.loads(HISTORY.read_text()) if HISTORY.exists() else []
+
+
+def remove(body):
+    with SAVE_LOCK:
+        hist = history()
+        rel = str(body.get("path") or "")
+        if not any(h.get("path") == rel for h in hist) or not rel:
+            raise Oops("That song can't be removed here.")
+        src = LIB / rel
+        if src.is_file() and src.resolve().is_relative_to(LIB):
+            TRASH.mkdir(exist_ok=True)
+            shutil.move(str(src), str(TRASH / f"{int(time.time())} {src.name}"))
+            for folder in (src.parent, src.parent.parent):
+                if folder != LIB and folder.is_relative_to(LIB) and not any(folder.iterdir()):
+                    folder.rmdir()
+        HISTORY.write_text(json.dumps([h for h in hist if h.get("path") != rel]))
+    sync()
+    return {"message": "Removed."}
+
+
 # ---------- links ----------
 def check_url(url):
     url = str(url).strip()
@@ -136,7 +205,11 @@ def search(query):
     query = re.sub(r"[\x00-\x1f]", " ", str(query or "")).strip()[:150]
     if not query:
         raise Oops("Type a song or artist name.")
-    return link_info(None, "ytsearch10:" + query)
+    result = link_info(None, "ytsearch10:" + query)
+    songs = library_songs()
+    for i in result.get("items", []):
+        i["have"] = have(songs, f"{i.pop('uploader', '')} {i['title']}")
+    return result
 
 
 def link_info(url, target=None):
@@ -147,7 +220,8 @@ def link_info(url, target=None):
     thumb = lambda x: x.get("thumbnail") or ((x.get("thumbnails") or [{}])[-1].get("url"))
     if d.get("_type") == "playlist":
         items = [{"url": e.get("url") or e.get("webpage_url"), "title": e.get("title") or e.get("url"),
-                  "duration": e.get("duration"), "thumbnail": thumb(e)} for e in d.get("entries") or [] if e]
+                  "duration": e.get("duration"), "thumbnail": thumb(e),
+                  "uploader": e.get("uploader") or e.get("channel") or ""} for e in d.get("entries") or [] if e]
         return {"playlist": d.get("title") or "Playlist", "items": items}
     return {"url": url, "title": d.get("title"), "duration": d.get("duration"), "thumbnail": thumb(d)}
 
@@ -320,6 +394,8 @@ def save(body):
     if not end - start >= 1:
         raise Oops("The end time has to be after the start time.")
     with SAVE_LOCK:
+        if body.get("exists") not in ("both", "replace") and (norm(t["artist"]), norm(t["title"])) in library_songs():
+            raise Oops("You already have this song.", 409, exists=True)
         out = convert(job, start, end)
         cover = (job["dir"] / "cover").read_bytes() if (job["dir"] / "cover").exists() else None
         write_tags(out, t, cover)
@@ -346,8 +422,9 @@ def save(body):
             os.replace(part, dest)
         finally:
             part.unlink(missing_ok=True)
-        hist = json.loads(HISTORY.read_text()) if HISTORY.exists() else []
-        hist.insert(0, {"title": t["title"], "artist": t["artist"], "album": t["album"], "when": int(time.time())})
+        rel = str(dest.relative_to(LIB))
+        hist = [h for h in history() if h.get("path") != rel]
+        hist.insert(0, {"path": rel, "title": t["title"], "artist": t["artist"], "album": t["album"], "when": int(time.time())})
         HISTORY.write_text(json.dumps(hist[:50]))
     drop_job(job["id"])
     sync()
@@ -418,7 +495,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self.authed():
                 raise Oops("PIN needed", 401)
             if u.path == "/api/recent":
-                return self.send(200, json.loads(HISTORY.read_text()) if HISTORY.exists() else [])
+                return self.send(200, history())
             if len(parts) == 3 and parts[0] == "api" and parts[2] in JOBS:
                 job = JOBS[parts[2]]
                 if parts[1] == "job":
@@ -463,14 +540,16 @@ class Handler(BaseHTTPRequestHandler):
             job = new_job()
             threading.Thread(target=fetch, args=(job, url), daemon=True).start()
             return self.send(200, {"id": job["id"]})
+        if u.path == "/api/remove":
+            return self.send(200, remove(data))
         if u.path == "/api/save":
             return self.send(200, save(data))
         if u.path == "/api/update":
             try:
-                out = run([sys.executable, str(APP / "bin/yt-dlp"), "--ignore-config", "-U"], 180).decode()
+                current = update_downloader()
             except Exception:
                 raise Oops("Update failed. Try again later.")
-            return self.send(200, {"message": "Already up to date." if "up to date" in out else "Downloader updated."})
+            return self.send(200, {"message": "Already up to date." if current else "Downloader updated."})
         raise Oops("Not found", 404)
 
     def upload(self):
@@ -534,4 +613,5 @@ if __name__ == "__main__":
     shutil.rmtree(TMP, ignore_errors=True)
     TMP.mkdir(parents=True)
     threading.Thread(target=janitor, daemon=True).start()
+    threading.Thread(target=weekly_update, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", CFG["port"]), Handler).serve_forever()

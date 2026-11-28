@@ -19,7 +19,8 @@ Then open http://your-server:8780. The paths below assume the folder is `~/music
 - Config: `~/music-importer/config.json`, then restart. `pin` = shared family PIN ("" = off).
   `ma_token` = a long-lived token from your Music Assistant profile, for an instant library scan
   (empty = Music Assistant finds songs on its own scheduled scan). Also `max_upload_mb`, `port`, `library`.
-- Update the downloader: "Update downloader" button, or `python3 ~/music-importer/bin/yt-dlp -U`
+- Songs removed in "Recently added" are moved to `trash/`, not deleted.
+- The downloader and Deno update themselves weekly. By hand: "Update downloader" button, or `python3 ~/music-importer/bin/yt-dlp -U`
 - Update the app: edit `app.py` / `index.html`, then restart (index.html needs no restart).
 - Temp files: `~/music-importer/tmp` (cleared on start and after 6 hours).
 

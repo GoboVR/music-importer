@@ -1,4 +1,6 @@
 config.json
+trash/
+last-update
 history.json
 tmp/
 bin/

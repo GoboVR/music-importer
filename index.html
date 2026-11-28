@@ -60,8 +60,14 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=async()=>{
   for(const s of document.querySelectorAll('section'))s.hidden=s.id!=b.dataset.t;
   if(b.dataset.t=='recent'){
     const list=await api('/api/recent').catch(()=>[]);
-    $('#recentList').replaceChildren(...(list.length?list.map(s=>el('p',{},el('b',{textContent:s.title}),` — ${s.artist}`,el('br'),
-      el('span',{className:'mu',textContent:new Date(s.when*1000).toLocaleString()}))):['Nothing added yet.']));
+    const row=s=>{
+      const p=el('p',{},el('b',{textContent:s.title}),` — ${s.artist}`,el('br'),el('span',{className:'mu',textContent:new Date(s.when*1000).toLocaleString()}));
+      if(s.path)p.append(' ',el('button',{textContent:'Remove',onclick:async()=>{
+        if(!confirm(`Remove "${s.title}" from our music?`))return;
+        try{await api('/api/remove',{path:s.path});p.replaceChildren(`Removed "${s.title}".`)}catch(e){alert(e.message)}}}));
+      return p;
+    };
+    $('#recentList').replaceChildren(...(list.length?list.map(row):['Nothing added yet.']));
   }
 });
 
@@ -109,6 +115,10 @@ $('#find').onclick=async()=>{
   b.disabled=false;
 };
 $('#url').onkeydown=e=>{if(e.key=='Enter')$('#find').click()};
+// Opened by "Share to Add Music": /?q=<shared text>
+const shared=new URLSearchParams(location.search).get('q');
+if(shared){history.replaceState(null,'','/');$('#url').value=(shared.match(/https?:\/\/\S+/)||[shared])[0];
+  document.querySelector('[data-t=link]').click();$('#find').click()}
 async function fetchJob(url,onProgress=()=>{}){
   const {id}=await api('/api/fetch',{url});
   for(;;){
@@ -147,7 +157,8 @@ function albumCard(d){
 function linkCard(i,now){
   const get=el('button',{className:'main',textContent:'Get'}),bar=el('progress',{max:100,hidden:true}),msg=el('div',{className:'msg mu'});
   const card=el('div',{className:'card'},thumb(i.thumbnail),el('div',{},el('b',{textContent:i.title||'Song'}),' ',
-    el('span',{className:'mu',textContent:clock(i.duration&&Math.round(i.duration))})),el('div',{className:'row'},get),bar,msg);
+    el('span',{className:'mu',textContent:clock(i.duration&&Math.round(i.duration))}),
+    i.have?el('div',{className:'ok',textContent:'✓ You may already have this song'}):''),el('div',{className:'row'},get),bar,msg);
   $('#linkList').append(card);
   get.onclick=async()=>{
     get.disabled=true;bar.hidden=false;msg.className='msg mu';msg.textContent='Getting the song…';
@@ -200,7 +211,7 @@ function editor(card,job,name){
       card.replaceChildren(el('b',{textContent:f.title.value}),el('div',{className:'msg ok',textContent:'✅ '+d.message}));
     }catch(e){btn.disabled=false;msg.className='msg bad';msg.textContent=e.message;
       if(e.exists)extra.replaceChildren(el('button',{textContent:'Keep both',onclick:()=>save('both')}),
-        el('button',{textContent:'Replace the old one',onclick:()=>{if(confirm('Replace the song that is already there?'))save('replace')}}))}
+        e.message.includes('this name')?el('button',{textContent:'Replace the old one',onclick:()=>{if(confirm('Replace the song that is already there?'))save('replace')}}):'')}
   };
   btn.onclick=()=>save();
   card.replaceChildren(el('b',{textContent:name||'Song'}),audio,trim,form,el('label',{},'Cover picture (optional)',pick),art,
