@@ -12,6 +12,11 @@ Needs Python 3.11+, ffmpeg and mutagen (`apt install ffmpeg python3-mutagen`).
 
 Then open http://your-server:8780. The paths below assume the folder is `~/music-importer`.
 
+## Android app
+`android/` is a small wrapper with "Share to Add Music". Build it with `android/build.sh https://your-address`
+(needs a JDK and the Android SDK). Put the result at `android/out/add-music.apk` and phones can download it from
+`/add-music.apk`. Keep the signing key (`~/.music-importer-keys/`) for future updates.
+
 ## Use
 
 - Start / stop / restart: `hearth app start|stop|restart music-importer` (or the Hearth dashboard)

@@ -5,3 +5,4 @@ history.json
 tmp/
 bin/
 __pycache__/
+android/out/

@@ -492,6 +492,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "POST":
             if u.path == "/":
                 return self.send(200, (APP / "index.html").read_bytes(), "text/html; charset=utf-8")
+            apk = APP / "android/out/add-music.apk"
+            if u.path == "/add-music.apk" and apk.exists():
+                return self.send(200, apk.read_bytes(), "application/vnd.android.package-archive",
+                                 [("Content-Disposition", "attachment; filename=add-music.apk")])
             if not self.authed():
                 raise Oops("PIN needed", 401)
             if u.path == "/api/recent":
