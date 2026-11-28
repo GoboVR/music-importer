@@ -1,6 +1,6 @@
 # Music Importer
 A simple web app for adding songs to a family music library (made for Music Assistant and the Hearth
-dashboard): upload files or paste a link, trim, tag, save. Home network only; don't expose it to the internet.
+dashboard): upload files, search by name or paste a link (whole albums too), trim, tag, save. Home network only; don't expose it to the internet.
 Only download music you have the right to download. MIT licensed.
 
 ## Install

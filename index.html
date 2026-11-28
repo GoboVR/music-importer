@@ -23,14 +23,14 @@ canvas{width:100%;height:72px;background:var(--sunk);border-radius:9px;touch-act
 <div id="login" class="card" hidden><label>Family PIN<input id="pin" type="password" inputmode="numeric"></label>
 <div class="row"><button class="main" id="go">Open</button><span id="pinmsg" class="bad"></span></div></div>
 <div id="app" hidden>
-<nav><button data-t="file" class="on">Upload a file</button><button data-t="link">Add from a link</button><button data-t="recent">Recently added</button></nav>
+<nav><button data-t="file" class="on">Upload a file</button><button data-t="link">Find a song</button><button data-t="recent">Recently added</button></nav>
 <section id="file">
  <div class="card"><label class="drop" id="drop"><b>Tap to choose songs</b><br><span class="mu">or drag them here</span>
  <input id="files" type="file" multiple hidden accept="audio/*,.mp3,.flac,.ogg,.opus,.m4a,.aac,.wav,.wma,.aif,.aiff,.webm"></label></div>
  <div id="fileList"></div>
 </section>
 <section id="link" hidden>
- <div class="card"><label>Paste a link<input id="url" type="url" placeholder="https://…"></label>
+ <div class="card"><label>Song name, or paste a link<input id="url" placeholder="Artist and song, or https://…"></label>
  <div class="row"><button class="main" id="find">Find it</button></div>
  <p class="mu">Works with YouTube, SoundCloud, Bandcamp, Vimeo and many other sites. <b>Spotify links don't work.</b></p>
  <div id="linkMsg" class="msg"></div></div>
@@ -97,13 +97,53 @@ const thumb=u=>/^https:/.test(u||'')?el('img',{className:'thumb',src:u,referrerP
 $('#find').onclick=async()=>{
   const m=$('#linkMsg'),b=$('#find');b.disabled=true;m.className='msg mu';m.textContent='Looking it up…';$('#linkList').replaceChildren();
   try{
-    const d=await api('/api/link',{url:$('#url').value});m.textContent='';
-    if(d.items){m.textContent=`Playlist: ${d.playlist}. Tap "Get" on each song you want.`;d.items.forEach(i=>linkCard(i,false))}
+    const q=$('#url').value.trim(),isLink=/^https?:\/\//i.test(q);
+    const d=await api(isLink?'/api/link':'/api/search',isLink?{url:q}:{q});m.textContent='';
+    if(d.items){
+      if(!d.items.length)m.textContent='Nothing found.';
+      else if(isLink){m.textContent=`Playlist: ${d.playlist}. Add them all below, or tap "Get" on single songs.`;albumCard(d)}
+      else m.textContent='Tap "Get" on the one you want.';
+      d.items.forEach(i=>linkCard(i,false))}
     else linkCard(d,true);
   }catch(e){m.className='msg bad';m.textContent=e.message}
   b.disabled=false;
 };
 $('#url').onkeydown=e=>{if(e.key=='Enter')$('#find').click()};
+async function fetchJob(url,onProgress=()=>{}){
+  const {id}=await api('/api/fetch',{url});
+  for(;;){
+    await new Promise(r=>setTimeout(r,1000));
+    const j=await api('/api/job/'+id);
+    if(j.state=='error')throw Error(j.error);
+    if(j.state=='ready')return j;
+    onProgress(j.progress);
+  }
+}
+function albumCard(d){
+  const artist=el('input',{maxLength:200}),album=el('input',{maxLength:200,value:d.playlist.replace(/^Album - /,'')});
+  const numbered=el('input',{type:'checkbox',checked:true,style:'width:auto'});
+  const picks=d.items.map(i=>[el('input',{type:'checkbox',checked:true,style:'width:auto'}),i]);
+  const btn=el('button',{className:'main',textContent:'Add whole album'}),msg=el('div',{className:'msg'}),log=el('div',{className:'mu'});
+  $('#linkList').append(el('div',{className:'card'},el('b',{textContent:'Add the whole album or playlist'}),
+    el('label',{},'Artist *',artist),el('label',{},'Album',album),el('label',{},numbered,' Number the songs in this order'),
+    el('details',{},el('summary',{textContent:`Choose songs (${picks.length})`}),...picks.map(([c,i])=>el('label',{},c,' '+i.title))),
+    el('div',{className:'row'},btn),msg,log));
+  btn.onclick=async()=>{
+    if(!artist.value.trim()){msg.className='msg bad';msg.textContent='Please fill in the artist.';return}
+    btn.disabled=true;let added=0;const chosen=picks.map(([c,i],n)=>[c,i,n+1]).filter(([c])=>c.checked);
+    for(const [k,[c,i,n]] of chosen.entries()){
+      msg.className='msg mu';msg.textContent=`Adding song ${k+1} of ${chosen.length}… keep this page open.`;
+      try{
+        const j=await fetchJob(i.url);
+        let title=j.tags.title||i.title;const lead=artist.value.trim().toLowerCase()+' - ';
+        if(title.toLowerCase().startsWith(lead))title=title.slice(lead.length);
+        await api('/api/save',{id:j.id,tags:{title,artist:artist.value,album:album.value,track:numbered.checked?String(n):''}});
+        added++;c.checked=false;
+      }catch(e){log.append(el('div',{textContent:`${i.title}: ${e.message}`}))}
+    }
+    msg.className='msg ok';msg.textContent=`Added ${added} of ${chosen.length} songs. They should show up in Music Assistant shortly.`;btn.disabled=false;
+  };
+}
 function linkCard(i,now){
   const get=el('button',{className:'main',textContent:'Get'}),bar=el('progress',{max:100,hidden:true}),msg=el('div',{className:'msg mu'});
   const card=el('div',{className:'card'},thumb(i.thumbnail),el('div',{},el('b',{textContent:i.title||'Song'}),' ',
@@ -112,14 +152,7 @@ function linkCard(i,now){
   get.onclick=async()=>{
     get.disabled=true;bar.hidden=false;msg.className='msg mu';msg.textContent='Getting the song…';
     try{
-      const {id}=await api('/api/fetch',{url:i.url});
-      for(;;){
-        await new Promise(r=>setTimeout(r,1000));
-        const j=await api('/api/job/'+id);
-        if(j.state=='error')throw Error(j.error);
-        if(j.state=='ready')return editor(card,j,i.title);
-        if(j.progress<100)bar.value=j.progress;else{bar.removeAttribute('value');msg.textContent='Almost ready…'}
-      }
+      editor(card,await fetchJob(i.url,p=>{if(p<100)bar.value=p;else{bar.removeAttribute('value');msg.textContent='Almost ready…'}}),i.title);
     }catch(e){bar.hidden=true;get.disabled=false;msg.className='msg bad';msg.textContent=e.message}
   };
   if(now)get.click();

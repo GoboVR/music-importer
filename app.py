@@ -132,9 +132,16 @@ def friendly(err):
     return "Couldn't get that link. Check it and try again. If it keeps happening, tap 'Update downloader' at the bottom."
 
 
-def link_info(url):
+def search(query):
+    query = re.sub(r"[\x00-\x1f]", " ", str(query or "")).strip()[:150]
+    if not query:
+        raise Oops("Type a song or artist name.")
+    return link_info(None, "ytsearch10:" + query)
+
+
+def link_info(url, target=None):
     try:
-        d = json.loads(run(YTDLP + ["-J", "--flat-playlist", "--playlist-end", "100", "--", check_url(url)], 90))
+        d = json.loads(run(YTDLP + ["-J", "--flat-playlist", "--playlist-end", "100", "--", target or check_url(url)], 90))
     except (RuntimeError, subprocess.TimeoutExpired) as e:
         raise Oops(friendly(e))
     thumb = lambda x: x.get("thumbnail") or ((x.get("thumbnails") or [{}])[-1].get("url"))
@@ -445,6 +452,8 @@ class Handler(BaseHTTPRequestHandler):
             (JOBS[parts[2]]["dir"] / "cover").write_bytes(data)
             return self.send(200, {})
         data = self.json_body()
+        if u.path == "/api/search":
+            return self.send(200, search(data.get("q")))
         if u.path == "/api/link":
             return self.send(200, link_info(data.get("url")))
         if u.path == "/api/fetch":
