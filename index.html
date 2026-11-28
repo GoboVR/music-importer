@@ -76,13 +76,17 @@ let queue=Promise.resolve();
 function addFiles(files){for(const f of [...files]){
   const bar=el('progress',{max:100,value:0}),msg=el('div',{className:'msg mu',textContent:'Waiting…'});
   const card=el('div',{className:'card'},el('b',{textContent:f.name}),bar,msg);
+  const x=new XMLHttpRequest();let cancelled=false,finish=()=>{};
+  const no=el('button',{textContent:'Cancel',onclick:()=>{cancelled=true;x.abort();finish();card.remove()}});
+  card.append(no);
   $('#fileList').append(card);
   queue=queue.then(()=>new Promise(done=>{
-    const x=new XMLHttpRequest();x.open('POST','/api/upload');
+    if(cancelled)return done();
+    finish=done;x.open('POST','/api/upload');
     x.setRequestHeader('X-App','importer');x.setRequestHeader('X-Filename',encodeURIComponent(f.name));
     msg.textContent='Uploading…';
     x.upload.onprogress=e=>{bar.value=e.loaded/e.total*100;if(e.loaded==e.total){bar.removeAttribute('value');msg.textContent='Reading the song…'}};
-    const fail=t=>{bar.remove();msg.className='msg bad';msg.textContent=t;done()};
+    const fail=t=>{no.remove();bar.remove();msg.className='msg bad';msg.textContent=t;done()};
     x.onload=()=>{let d={};try{d=JSON.parse(x.response)}catch{}
       if(x.status==401)showLogin();
       if(x.status!=200)return fail(d.error||'Upload failed.');
@@ -119,11 +123,14 @@ $('#url').onkeydown=e=>{if(e.key=='Enter')$('#find').click()};
 const shared=new URLSearchParams(location.search).get('q');
 if(shared){history.replaceState(null,'','/');$('#url').value=(shared.match(/https?:\/\/\S+/)||[shared])[0];
   document.querySelector('[data-t=link]').click();$('#find').click()}
-async function fetchJob(url,onProgress=()=>{}){
+const cancelJob=id=>api('/api/cancel',{id}).catch(()=>{});
+async function fetchJob(url,onProgress=()=>{},stop={}){
   const {id}=await api('/api/fetch',{url});
   for(;;){
     await new Promise(r=>setTimeout(r,1000));
+    if(stop.now){await cancelJob(id);throw Error('Cancelled.')}
     const j=await api('/api/job/'+id);
+    if(stop.now)continue;
     if(j.state=='error')throw Error(j.error);
     if(j.state=='ready')return j;
     onProgress(j.progress);
@@ -134,24 +141,27 @@ function albumCard(d){
   const numbered=el('input',{type:'checkbox',checked:true,style:'width:auto'});
   const picks=d.items.map(i=>[el('input',{type:'checkbox',checked:true,style:'width:auto'}),i]);
   const btn=el('button',{className:'main',textContent:'Add whole album'}),msg=el('div',{className:'msg'}),log=el('div',{className:'mu'});
+  let stop={};
+  const no=el('button',{textContent:'Cancel',hidden:true,onclick:()=>{stop.now=true;msg.textContent='Cancelling…'}});
   $('#linkList').append(el('div',{className:'card'},el('b',{textContent:'Add the whole album or playlist'}),
     el('label',{},'Artist *',artist),el('label',{},'Album',album),el('label',{},numbered,' Number the songs in this order'),
     el('details',{},el('summary',{textContent:`Choose songs (${picks.length})`}),...picks.map(([c,i])=>el('label',{},c,' '+i.title))),
-    el('div',{className:'row'},btn),msg,log));
+    el('div',{className:'row'},btn,no),msg,log));
   btn.onclick=async()=>{
     if(!artist.value.trim()){msg.className='msg bad';msg.textContent='Please fill in the artist.';return}
-    btn.disabled=true;let added=0;const chosen=picks.map(([c,i],n)=>[c,i,n+1]).filter(([c])=>c.checked);
+    btn.disabled=true;stop={};no.hidden=false;let added=0;const chosen=picks.map(([c,i],n)=>[c,i,n+1]).filter(([c])=>c.checked);
     for(const [k,[c,i,n]] of chosen.entries()){
+      if(stop.now)break;
       msg.className='msg mu';msg.textContent=`Adding song ${k+1} of ${chosen.length}… keep this page open.`;
       try{
-        const j=await fetchJob(i.url);
+        const j=await fetchJob(i.url,undefined,stop);
         let title=j.tags.title||i.title;const lead=artist.value.trim().toLowerCase()+' - ';
         if(title.toLowerCase().startsWith(lead))title=title.slice(lead.length);
         await api('/api/save',{id:j.id,tags:{title,artist:artist.value,album:album.value,track:numbered.checked?String(n):''}});
         added++;c.checked=false;
-      }catch(e){log.append(el('div',{textContent:`${i.title}: ${e.message}`}))}
+      }catch(e){if(!stop.now)log.append(el('div',{textContent:`${i.title}: ${e.message}`}))}
     }
-    msg.className='msg ok';msg.textContent=`Added ${added} of ${chosen.length} songs. They should show up in Music Assistant shortly.`;btn.disabled=false;
+    no.hidden=true;msg.className='msg ok';msg.textContent=(stop.now?'Cancelled. ':'')+`Added ${added} of ${chosen.length} songs. They should show up in Music Assistant shortly.`;btn.disabled=false;
   };
 }
 function linkCard(i,now){
@@ -160,11 +170,15 @@ function linkCard(i,now){
     el('span',{className:'mu',textContent:clock(i.duration&&Math.round(i.duration))}),
     i.have?el('div',{className:'ok',textContent:'✓ You may already have this song'}):''),el('div',{className:'row'},get),bar,msg);
   $('#linkList').append(card);
+  let stop={};
+  const no=el('button',{textContent:'Cancel',hidden:true,onclick:()=>{stop.now=true;no.disabled=true;msg.textContent='Cancelling…'}});
+  get.after(no);
   get.onclick=async()=>{
+    stop={};no.hidden=false;no.disabled=false;
     get.disabled=true;bar.hidden=false;msg.className='msg mu';msg.textContent='Getting the song…';
     try{
-      editor(card,await fetchJob(i.url,p=>{if(p<100)bar.value=p;else{bar.removeAttribute('value');msg.textContent='Almost ready…'}}),i.title);
-    }catch(e){bar.hidden=true;get.disabled=false;msg.className='msg bad';msg.textContent=e.message}
+      editor(card,await fetchJob(i.url,p=>{if(p<100)bar.value=p;else{bar.removeAttribute('value');msg.textContent='Almost ready…'}},stop),i.title);
+    }catch(e){bar.hidden=true;no.hidden=true;get.disabled=false;msg.className=stop.now?'msg mu':'msg bad';msg.textContent=e.message}
   };
   if(now)get.click();
 }
@@ -215,7 +229,8 @@ function editor(card,job,name){
   };
   btn.onclick=()=>save();
   card.replaceChildren(el('b',{textContent:name||'Song'}),audio,trim,form,el('label',{},'Cover picture (optional)',pick),art,
-    el('div',{className:'row'},btn),extra,msg);
+    el('div',{className:'row'},btn,el('button',{textContent:'Cancel',onclick:()=>{
+      audio.pause();cancelJob(job.id);card.replaceChildren(el('span',{className:'mu',textContent:`Cancelled "${name||'Song'}". Nothing was added.`}))}})),extra,msg);
   draw();
 }
 $('#upd').onclick=async()=>{const b=$('#upd'),m=$('#updmsg');b.disabled=true;m.textContent='Updating…';

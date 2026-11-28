@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Music Importer: add songs to the family music library. Standard library + mutagen."""
-import array, base64, hmac, json, os, re, secrets, shutil, subprocess, sys, threading, time, urllib.parse, urllib.request
+import array, base64, hmac, json, os, re, secrets, shutil, signal, subprocess, sys, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -60,6 +60,18 @@ def drop_job(jid):
         shutil.rmtree(job["dir"], ignore_errors=True)
 
 
+def cancel(jid):
+    job = JOBS.get(jid)
+    if job:
+        job["cancelled"] = True
+        if job.get("proc"):
+            try:
+                os.killpg(job["proc"].pid, signal.SIGKILL)  # the downloader and its helpers
+            except ProcessLookupError:
+                pass
+        drop_job(jid)
+
+
 def janitor():
     while True:
         for jid, j in list(JOBS.items()):
@@ -96,7 +108,7 @@ def prepare(job):
 
 
 def public(job):
-    return {k: v for k, v in job.items() if k not in ("dir", "src", "made")}
+    return {k: v for k, v in job.items() if k not in ("dir", "src", "made", "proc", "cancelled")}
 
 
 def read_tags(path):
@@ -226,15 +238,26 @@ def link_info(url, target=None):
     return {"url": url, "title": d.get("title"), "duration": d.get("duration"), "thumbnail": thumb(d)}
 
 
+def cancel_process(p):
+    os.killpg(p.pid, signal.SIGKILL)
+    p.wait()
+
+
 def fetch(job, url):
     try:
         with WORK:
+            if job.get("cancelled"):
+                return
             cmd = YTDLP + ["--no-playlist", "-f", "bestaudio/best", "--newline", "--progress",
                            "--match-filters", f"!is_live & duration <=? {CFG['max_minutes'] * 60}",
                            "--max-filesize", f"{CFG['max_upload_mb']}M", "--write-info-json",
                            "--write-thumbnail", "--convert-thumbnails", "jpg",
                            "-o", str(job["dir"] / "dl.%(ext)s"), "--", url]
-            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                                 start_new_session=True)
+            job["proc"] = p
+            if job.get("cancelled"):
+                return cancel_process(p)
             killer = threading.Timer(1800, p.kill)
             killer.start()
             log = []
@@ -546,6 +569,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"id": job["id"]})
         if u.path == "/api/remove":
             return self.send(200, remove(data))
+        if u.path == "/api/cancel":
+            cancel(str(data.get("id")))
+            return self.send(200, {})
         if u.path == "/api/save":
             return self.send(200, save(data))
         if u.path == "/api/update":
