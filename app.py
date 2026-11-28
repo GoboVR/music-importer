@@ -21,6 +21,8 @@ TMP = APP / "tmp"
 HISTORY = APP / "history.json"
 YTDLP = [sys.executable, str(APP / "bin/yt-dlp"), "--ignore-config", "--no-warnings",
          "--ies", "default,-generic", "--socket-timeout", "20"]
+if (APP / "bin/deno").exists():  # JavaScript runtime that YouTube needs
+    YTDLP += ["--js-runtimes", f"deno:{APP / 'bin/deno'}"]
 FF = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file,pipe"]
 AUDIO = {"mp3", "flac", "ogg", "opus", "m4a", "aac", "wav", "wma", "aif", "aiff", "webm"}
 JOBS = {}

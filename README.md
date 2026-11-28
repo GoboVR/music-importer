@@ -23,5 +23,7 @@ Then open http://your-server:8780. The paths below assume the folder is `~/music
 - Update the app: edit `app.py` / `index.html`, then restart (index.html needs no restart).
 - Temp files: `~/music-importer/tmp` (cleared on start and after 6 hours).
 
-Limits: Spotify is not supported. No JavaScript runtime for the downloader is installed (it wants Deno or
-a newer Node), so YouTube may offer fewer formats or stop working some day. Installing Deno fixes that.
+YouTube also needs Deno: put the `deno` binary from https://github.com/denoland/deno/releases in `bin/`
+(update it with `bin/deno upgrade`), then restart.
+
+Limits: Spotify is not supported.
