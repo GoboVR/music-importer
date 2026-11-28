@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Add Music</title>
+<style>
+:root{--bg:#f7f5f2;--card:#fff;--sunk:#efebe6;--bd:#e3ddd6;--tx:#1c1917;--mu:#6b625a;--ac:#ea580c;--on:#fff;--ok:#15803d;--bad:#b91c1c}
+@media(prefers-color-scheme:dark){:root{--bg:#141210;--card:#1f1c19;--sunk:#0f0d0c;--bd:#332e29;--tx:#f5f2ee;--mu:#a8a097;--ac:#fb923c;--on:#1c1917;--ok:#4ade80;--bad:#f87171}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:16px}h1{font-size:1.5rem}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:16px;margin:12px 0}
+button,.btn{font:inherit;font-weight:600;border:1px solid var(--bd);background:var(--sunk);color:var(--tx);border-radius:9px;padding:12px 16px;cursor:pointer;display:inline-block}
+.main{background:var(--ac);border-color:var(--ac);color:var(--on)}button:disabled{opacity:.5}
+nav{display:flex;gap:8px}nav button{flex:1}nav button.on{background:var(--ac);color:var(--on)}
+input{font:inherit;width:100%;padding:11px;border-radius:9px;border:1px solid var(--bd);background:var(--sunk);color:var(--tx)}
+label{display:block;margin:10px 0 0;color:var(--mu);font-size:.9rem}
+.drop{border:2px dashed var(--bd);border-radius:14px;padding:32px 12px;text-align:center;display:block;cursor:pointer}.drop.over{border-color:var(--ac)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.msg{margin-top:10px}.bad{color:var(--bad)}.ok{color:var(--ok);font-weight:600}.mu{color:var(--mu)}
+img.thumb{max-width:100%;max-height:180px;border-radius:9px}audio{width:100%;margin-top:8px}progress{width:100%;accent-color:var(--ac)}
+canvas{width:100%;height:72px;background:var(--sunk);border-radius:9px;touch-action:manipulation}input[type=range]{padding:0;accent-color:var(--ac)}
+[hidden]{display:none!important}
+</style></head><body><main>
+<h1>🎵 Add Music</h1>
+<div id="login" class="card" hidden><label>Family PIN<input id="pin" type="password" inputmode="numeric"></label>
+<div class="row"><button class="main" id="go">Open</button><span id="pinmsg" class="bad"></span></div></div>
+<div id="app" hidden>
+<nav><button data-t="file" class="on">Upload a file</button><button data-t="link">Add from a link</button><button data-t="recent">Recently added</button></nav>
+<section id="file">
+ <div class="card"><label class="drop" id="drop"><b>Tap to choose songs</b><br><span class="mu">or drag them here</span>
+ <input id="files" type="file" multiple hidden accept="audio/*,.mp3,.flac,.ogg,.opus,.m4a,.aac,.wav,.wma,.aif,.aiff,.webm"></label></div>
+ <div id="fileList"></div>
+</section>
+<section id="link" hidden>
+ <div class="card"><label>Paste a link<input id="url" type="url" placeholder="https://…"></label>
+ <div class="row"><button class="main" id="find">Find it</button></div>
+ <p class="mu">Works with YouTube, SoundCloud, Bandcamp, Vimeo and many other sites. <b>Spotify links don't work.</b></p>
+ <div id="linkMsg" class="msg"></div></div>
+ <div id="linkList"></div>
+</section>
+<section id="recent" hidden><div class="card" id="recentList"></div></section>
+<p class="mu" style="text-align:center"><button id="upd">Update downloader</button><br><span id="updmsg">Only needed if links stop working.</span></p>
+</div></main>
+<script>
+const $=s=>document.querySelector(s);
+const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+async function api(path,body,headers={}){
+  const o=body===undefined?{}:{method:'POST',body:body instanceof Blob?body:JSON.stringify(body),headers:{'X-App':'importer',...headers}};
+  let r;try{r=await fetch(path,o)}catch{throw Error("Can't reach the server. Are you on home Wi-Fi?")}
+  const d=await r.json().catch(()=>({}));
+  if(r.status==401&&path!='/api/login')showLogin();
+  if(!r.ok)throw Object.assign(Error(d.error||'Something went wrong.'),d);
+  return d;
+}
+function showLogin(){$('#login').hidden=false;$('#app').hidden=true}
+$('#go').onclick=async()=>{try{await api('/api/login',{pin:$('#pin').value});$('#login').hidden=true;$('#app').hidden=false}catch(e){$('#pinmsg').textContent=e.message}};
+$('#pin').onkeydown=e=>{if(e.key=='Enter')$('#go').click()};
+api('/api/recent').then(()=>$('#app').hidden=false).catch(showLogin);
+
+document.querySelectorAll('nav button').forEach(b=>b.onclick=async()=>{
+  document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x==b));
+  for(const s of document.querySelectorAll('section'))s.hidden=s.id!=b.dataset.t;
+  if(b.dataset.t=='recent'){
+    const list=await api('/api/recent').catch(()=>[]);
+    $('#recentList').replaceChildren(...(list.length?list.map(s=>el('p',{},el('b',{textContent:s.title}),` — ${s.artist}`,el('br'),
+      el('span',{className:'mu',textContent:new Date(s.when*1000).toLocaleString()}))):['Nothing added yet.']));
+  }
+});
+
+// ----- uploads, one at a time -----
+let queue=Promise.resolve();
+function addFiles(files){for(const f of [...files]){
+  const bar=el('progress',{max:100,value:0}),msg=el('div',{className:'msg mu',textContent:'Waiting…'});
+  const card=el('div',{className:'card'},el('b',{textContent:f.name}),bar,msg);
+  $('#fileList').append(card);
+  queue=queue.then(()=>new Promise(done=>{
+    const x=new XMLHttpRequest();x.open('POST','/api/upload');
+    x.setRequestHeader('X-App','importer');x.setRequestHeader('X-Filename',encodeURIComponent(f.name));
+    msg.textContent='Uploading…';
+    x.upload.onprogress=e=>{bar.value=e.loaded/e.total*100;if(e.loaded==e.total){bar.removeAttribute('value');msg.textContent='Reading the song…'}};
+    const fail=t=>{bar.remove();msg.className='msg bad';msg.textContent=t;done()};
+    x.onload=()=>{let d={};try{d=JSON.parse(x.response)}catch{}
+      if(x.status==401)showLogin();
+      if(x.status!=200)return fail(d.error||'Upload failed.');
+      editor(card,d,f.name);done()};
+    x.onerror=()=>fail('Upload failed. Check the file size and your Wi-Fi.');
+    x.send(f);
+  }));
+}}
+$('#files').onchange=e=>{addFiles(e.target.files);e.target.value=''};
+const drop=$('#drop');
+for(const n of ['dragover','dragenter','dragleave','drop'])drop.addEventListener(n,e=>{e.preventDefault();drop.classList.toggle('over',n[4]!='l'&&n!='drop');if(n=='drop')addFiles(e.dataTransfer.files)});
+window.ondragover=window.ondrop=e=>e.preventDefault();
+
+// ----- links -----
+const clock=s=>s==null?'':`${Math.floor(s/60)}:${(s%60).toFixed(s%1?1:0).padStart(s%1?4:2,'0')}`;
+const secs=t=>/^\s*(\d+:){0,2}\d+(\.\d+)?\s*$/.test(t)?t.split(':').reduce((a,v)=>a*60+ +v,0):NaN;
+const thumb=u=>/^https:/.test(u||'')?el('img',{className:'thumb',src:u,referrerPolicy:'no-referrer'}):'';
+$('#find').onclick=async()=>{
+  const m=$('#linkMsg'),b=$('#find');b.disabled=true;m.className='msg mu';m.textContent='Looking it up…';$('#linkList').replaceChildren();
+  try{
+    const d=await api('/api/link',{url:$('#url').value});m.textContent='';
+    if(d.items){m.textContent=`Playlist: ${d.playlist}. Tap "Get" on each song you want.`;d.items.forEach(i=>linkCard(i,false))}
+    else linkCard(d,true);
+  }catch(e){m.className='msg bad';m.textContent=e.message}
+  b.disabled=false;
+};
+$('#url').onkeydown=e=>{if(e.key=='Enter')$('#find').click()};
+function linkCard(i,now){
+  const get=el('button',{className:'main',textContent:'Get'}),bar=el('progress',{max:100,hidden:true}),msg=el('div',{className:'msg mu'});
+  const card=el('div',{className:'card'},thumb(i.thumbnail),el('div',{},el('b',{textContent:i.title||'Song'}),' ',
+    el('span',{className:'mu',textContent:clock(i.duration&&Math.round(i.duration))})),el('div',{className:'row'},get),bar,msg);
+  $('#linkList').append(card);
+  get.onclick=async()=>{
+    get.disabled=true;bar.hidden=false;msg.className='msg mu';msg.textContent='Getting the song…';
+    try{
+      const {id}=await api('/api/fetch',{url:i.url});
+      for(;;){
+        await new Promise(r=>setTimeout(r,1000));
+        const j=await api('/api/job/'+id);
+        if(j.state=='error')throw Error(j.error);
+        if(j.state=='ready')return editor(card,j,i.title);
+        if(j.progress<100)bar.value=j.progress;else{bar.removeAttribute('value');msg.textContent='Almost ready…'}
+      }
+    }catch(e){bar.hidden=true;get.disabled=false;msg.className='msg bad';msg.textContent=e.message}
+  };
+  if(now)get.click();
+}
+
+// ----- trim + details -----
+function editor(card,job,name){
+  const dur=job.duration;let a=0,b=dur,stopAt=null;
+  const audio=el('audio',{controls:true,preload:'metadata',src:'/api/audio/'+job.id});
+  const canvas=el('canvas',{width:600,height:72});
+  const draw=()=>{const c=canvas.getContext('2d'),n=job.peaks.length,cs=getComputedStyle(document.body);c.clearRect(0,0,600,72);
+    job.peaks.forEach((p,k)=>{const t=k/n*dur;c.fillStyle=cs.getPropertyValue(t>=a&&t<=b?'--ac':'--bd');const h=Math.max(2,p*68);c.fillRect(k*600/n,36-h/2,Math.max(1,600/n),h)});
+    c.fillStyle=cs.getPropertyValue('--tx');c.fillRect(audio.currentTime/dur*600,0,2,72)};
+  canvas.onclick=e=>{audio.currentTime=e.offsetX/canvas.clientWidth*dur;draw()};
+  const slider=v=>el('input',{type:'range',min:0,max:dur,step:0.1,value:v});
+  const sa=slider(0),sb=slider(dur),ta=el('input',{value:'0:00'}),tb=el('input',{value:clock(+dur.toFixed(1))});
+  const set=(which,v,src)=>{if(isNaN(v))v=which?b:a;v=Math.round(Math.min(dur,Math.max(0,v))*10)/10;
+    if(which)b=Math.max(v,a+1);else a=Math.min(v,b-1);b=Math.min(b,dur);a=Math.max(a,0);
+    if(src!=sa)sa.value=a;if(src!=sb)sb.value=b;ta.value=clock(+a.toFixed(1));tb.value=clock(+b.toFixed(1));draw()};
+  sa.oninput=()=>set(0,+sa.value,sa);sb.oninput=()=>set(1,+sb.value,sb);
+  ta.onchange=()=>set(0,secs(ta.value));tb.onchange=()=>set(1,secs(tb.value));
+  const play=(from,to)=>{stopAt=to;audio.currentTime=from;audio.play()};
+  audio.ontimeupdate=()=>{if(stopAt!=null&&audio.currentTime>=stopAt){audio.pause();stopAt=null}draw()};
+  const trim=el('details',{open:!card.closest('#file')},el('summary',{textContent:'✂️ Trim the start or end'}),
+    canvas,el('label',{},'Start',sa,ta),el('label',{},'End',sb,tb),
+    el('div',{className:'row'},el('button',{textContent:'▶ Hear start',onclick:()=>play(a,Math.min(a+5,b))}),
+      el('button',{textContent:'▶ Hear ending',onclick:()=>play(Math.max(a,b-5),b)}),
+      el('button',{textContent:'Start here',onclick:()=>set(0,audio.currentTime)}),
+      el('button',{textContent:'End here',onclick:()=>set(1,audio.currentTime)})));
+  const f={},field=(k,label,extra={})=>{f[k]=el('input',{value:(job.tags||{})[k]||'',maxLength:200,...extra});return el('label',{},label,f[k])};
+  const form=el('div',{},field('title','Song title *'),field('artist','Artist *'),field('album','Album'),
+    el('details',{},el('summary',{textContent:'More details (optional)'}),field('albumartist','Album artist'),
+      el('div',{className:'two'},field('year','Year',{inputMode:'numeric',maxLength:4}),field('track','Track number',{inputMode:'numeric',maxLength:3})),field('genre','Genre')));
+  const art=el('img',{className:'thumb',hidden:!job.has_cover,src:job.has_cover?'/api/cover/'+job.id:''});
+  const pick=el('input',{type:'file',accept:'image/jpeg,image/png'});
+  const msg=el('div',{className:'msg'}),extra=el('div',{className:'row'});
+  pick.onchange=async()=>{try{await api('/api/cover/'+job.id,pick.files[0],{});art.src=URL.createObjectURL(pick.files[0]);art.hidden=false;msg.textContent=''}
+    catch(e){msg.className='msg bad';msg.textContent=e.message;pick.value=''}};
+  const btn=el('button',{className:'main',textContent:'Add to our music'});
+  const save=async exists=>{
+    if(!f.title.value.trim()||!f.artist.value.trim()){msg.className='msg bad';msg.textContent='Please fill in the song title and the artist.';return}
+    btn.disabled=true;extra.replaceChildren();audio.pause();msg.className='msg mu';msg.textContent='Saving…';
+    try{
+      const d=await api('/api/save',{id:job.id,start:a,end:b,exists,tags:Object.fromEntries(Object.entries(f).map(([k,i])=>[k,i.value]))});
+      card.replaceChildren(el('b',{textContent:f.title.value}),el('div',{className:'msg ok',textContent:'✅ '+d.message}));
+    }catch(e){btn.disabled=false;msg.className='msg bad';msg.textContent=e.message;
+      if(e.exists)extra.replaceChildren(el('button',{textContent:'Keep both',onclick:()=>save('both')}),
+        el('button',{textContent:'Replace the old one',onclick:()=>{if(confirm('Replace the song that is already there?'))save('replace')}}))}
+  };
+  btn.onclick=()=>save();
+  card.replaceChildren(el('b',{textContent:name||'Song'}),audio,trim,form,el('label',{},'Cover picture (optional)',pick),art,
+    el('div',{className:'row'},btn),extra,msg);
+  draw();
+}
+$('#upd').onclick=async()=>{const b=$('#upd'),m=$('#updmsg');b.disabled=true;m.textContent='Updating…';
+  try{m.textContent=(await api('/api/update',{})).message}catch(e){m.textContent=e.message}b.disabled=false};
+</script></body></html>

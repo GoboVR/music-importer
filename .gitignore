@@ -1,0 +1,5 @@
+config.json
+history.json
+tmp/
+bin/
+__pycache__/
