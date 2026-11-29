@@ -10,6 +10,8 @@ main{max-width:640px;margin:auto;padding:16px}h1{font-size:1.5rem}
 button,.btn{font:inherit;font-weight:600;border:1px solid var(--bd);background:var(--sunk);color:var(--tx);border-radius:9px;padding:12px 16px;cursor:pointer;display:inline-block}
 .main{background:var(--ac);border-color:var(--ac);color:var(--on)}button:disabled{opacity:.5}
 nav{display:flex;gap:8px}nav button{flex:1}nav button.on{background:var(--ac);color:var(--on)}
+pre{white-space:pre-wrap;max-height:220px;overflow:auto;background:var(--sunk);border-radius:9px;padding:10px;font:inherit;font-size:.9rem}
+textarea,select{font:inherit;width:100%;padding:11px;border-radius:9px;border:1px solid var(--bd);background:var(--sunk);color:var(--tx)}
 input{font:inherit;width:100%;padding:11px;border-radius:9px;border:1px solid var(--bd);background:var(--sunk);color:var(--tx)}
 label{display:block;margin:10px 0 0;color:var(--mu);font-size:.9rem}
 .drop{border:2px dashed var(--bd);border-radius:14px;padding:32px 12px;text-align:center;display:block;cursor:pointer}.drop.over{border-color:var(--ac)}
@@ -62,6 +64,14 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=async()=>{
     const list=await api('/api/recent').catch(()=>[]);
     const row=s=>{
       const p=el('p',{},el('b',{textContent:s.title}),` — ${s.artist}`,el('br'),el('span',{className:'mu',textContent:new Date(s.when*1000).toLocaleString()}));
+      if(s.path)p.append(' ',el('button',{textContent:'Lyrics',onclick:e=>{
+        e.target.disabled=true;
+        const words=lyricsPicker(()=>({title:s.title,artist:s.artist})),note=el('div',{className:'msg'});
+        p.append(words.box,el('button',{className:'main',textContent:'Save lyrics',onclick:async()=>{
+          try{note.className='msg ok';note.textContent=(await api('/api/set-lyrics',{path:s.path,lyrics:words.value()})).message}
+          catch(err){note.className='msg bad';note.textContent=err.message}}}),note);
+        words.search();
+      }}));
       if(s.path)p.append(' ',el('button',{textContent:'Remove',onclick:async()=>{
         if(!confirm(`Remove "${s.title}" from our music?`))return;
         try{await api('/api/remove',{path:s.path});p.replaceChildren(`Removed "${s.title}".`)}catch(e){alert(e.message)}}}));
@@ -140,11 +150,14 @@ function albumCard(d){
   const artist=el('input',{maxLength:200}),album=el('input',{maxLength:200,value:d.playlist.replace(/^Album - /,'')});
   const numbered=el('input',{type:'checkbox',checked:true,style:'width:auto'});
   const picks=d.items.map(i=>[el('input',{type:'checkbox',checked:true,style:'width:auto'}),i]);
+  const mode=el('select',{},el('option',{value:'synced',textContent:'Find them for each song (scrolling if possible)'}),
+    el('option',{value:'plain',textContent:'Find them for each song (plain text only)'}),el('option',{value:'',textContent:'No lyrics from here'}));
   const btn=el('button',{className:'main',textContent:'Add whole album'}),msg=el('div',{className:'msg'}),log=el('div',{className:'mu'});
   let stop={};
   const no=el('button',{textContent:'Cancel',hidden:true,onclick:()=>{stop.now=true;msg.textContent='Cancelling…'}});
   $('#linkList').append(el('div',{className:'card'},el('b',{textContent:'Add the whole album or playlist'}),
     el('label',{},'Artist *',artist),el('label',{},'Album',album),el('label',{},numbered,' Number the songs in this order'),
+    el('label',{},'Which lyrics do you want?',mode),
     el('details',{},el('summary',{textContent:`Choose songs (${picks.length})`}),...picks.map(([c,i])=>el('label',{},c,' '+i.title))),
     el('div',{className:'row'},btn,no),msg,log));
   btn.onclick=async()=>{
@@ -157,7 +170,16 @@ function albumCard(d){
         const j=await fetchJob(i.url,undefined,stop);
         let title=j.tags.title||i.title;const lead=artist.value.trim().toLowerCase()+' - ';
         if(title.toLowerCase().startsWith(lead))title=title.slice(lead.length);
-        await api('/api/save',{id:j.id,tags:{title,artist:artist.value,album:album.value,track:numbered.checked?String(n):''}});
+        let lyrics=null;
+        if(mode.value){
+          const found=await api('/api/lyrics',{title,artist:artist.value,duration:j.duration}).catch(()=>({items:[]}));
+          // automatic choice: only the same artist and about the same length
+          const same=t=>(t||'').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+          const m=found.items.find(x=>Math.abs(x.duration-j.duration)<=3&&same(x.artist).includes(same(artist.value))&&(mode.value=='synced'||x.plain));
+          if(m)lyrics={synced:mode.value=='synced'?m.synced:'',plain:m.plain,duration:m.duration};
+          else log.append(el('div',{textContent:`${i.title}: added without lyrics (no close match).`}));
+        }
+        await api('/api/save',{id:j.id,lyrics,tags:{title,artist:artist.value,album:album.value,track:numbered.checked?String(n):''}});
         added++;c.checked=false;
       }catch(e){if(!stop.now)log.append(el('div',{textContent:`${i.title}: ${e.message}`}))}
     }
@@ -181,6 +203,36 @@ function linkCard(i,now){
     }catch(e){bar.hidden=true;no.hidden=true;get.disabled=false;msg.className=stop.now?'msg mu':'msg bad';msg.textContent=e.message}
   };
   if(now)get.click();
+}
+
+// ----- lyrics -----
+// Asks which lyrics to use. value() is the choice, or null for none.
+function lyricsPicker(info){
+  const choice=el('select'),view=el('pre',{hidden:true}),own=el('textarea',{rows:6,hidden:true,placeholder:'Paste the lyrics here'});
+  const msg=el('div',{className:'mu'}),q=el('input',{placeholder:'Different words to search for'});
+  let items=[],asked='',latest=0;
+  const show=()=>{const i=items[choice.value];own.hidden=choice.value!='own';view.hidden=!i;if(i)view.textContent=i.plain||i.synced};
+  const options=()=>{
+    choice.replaceChildren(...items.map((i,n)=>el('option',{value:n,textContent:
+      `${i.synced?'Scrolling':'Plain'}: ${i.title} — ${i.artist}${i.album?` (${i.album})`:''} ${clock(Math.round(i.duration||0))}`})),
+      el('option',{value:'own',textContent:'Type or paste my own'}),el('option',{value:'',textContent:'No lyrics from here'}));
+    choice.value=items.length?'0':'';show()};
+  const search=async words=>{
+    const {title,artist,duration}=info(),key=JSON.stringify([title,artist,words]);
+    if(!words&&(!title.trim()||key==asked))return;
+    asked=key;const mine=++latest;msg.textContent='Looking for lyrics…';
+    try{const d=await api('/api/lyrics',{title,artist,duration,q:words});
+      if(mine!=latest)return;
+      items=d.items;options();msg.textContent=items.length?'':'No lyrics found. Try other words, or paste your own.'}
+    catch(e){if(mine==latest){asked='';msg.textContent=e.message}}
+  };
+  choice.onchange=show;options();
+  q.onkeydown=e=>{if(e.key=='Enter')search(q.value.trim())};
+  const box=el('div',{},el('label',{},'Which lyrics do you want?',choice),msg,view,own,
+    el('details',{},el('summary',{textContent:'Search for other lyrics'}),q,
+      el('div',{className:'row'},el('button',{textContent:'Search',onclick:()=>search(q.value.trim())}))));
+  return {box,search:()=>search(''),value:()=>choice.value=='own'?(own.value.trim()?{plain:own.value}:null):
+    items[choice.value]?{synced:items[choice.value].synced,plain:items[choice.value].plain,duration:items[choice.value].duration}:null};
 }
 
 // ----- trim + details -----
@@ -217,21 +269,23 @@ function editor(card,job,name){
   pick.onchange=async()=>{try{await api('/api/cover/'+job.id,pick.files[0],{});art.src=URL.createObjectURL(pick.files[0]);art.hidden=false;msg.textContent=''}
     catch(e){msg.className='msg bad';msg.textContent=e.message;pick.value=''}};
   const btn=el('button',{className:'main',textContent:'Add to our music'});
+  const words=lyricsPicker(()=>({title:f.title.value,artist:f.artist.value,duration:b-a}));
+  f.title.onchange=f.artist.onchange=words.search;
   const save=async exists=>{
     if(!f.title.value.trim()||!f.artist.value.trim()){msg.className='msg bad';msg.textContent='Please fill in the song title and the artist.';return}
     btn.disabled=true;extra.replaceChildren();audio.pause();msg.className='msg mu';msg.textContent='Saving…';
     try{
-      const d=await api('/api/save',{id:job.id,start:a,end:b,exists,tags:Object.fromEntries(Object.entries(f).map(([k,i])=>[k,i.value]))});
+      const d=await api('/api/save',{id:job.id,start:a,end:b,exists,lyrics:words.value(),tags:Object.fromEntries(Object.entries(f).map(([k,i])=>[k,i.value]))});
       card.replaceChildren(el('b',{textContent:f.title.value}),el('div',{className:'msg ok',textContent:'✅ '+d.message}));
     }catch(e){btn.disabled=false;msg.className='msg bad';msg.textContent=e.message;
       if(e.exists)extra.replaceChildren(el('button',{textContent:'Keep both',onclick:()=>save('both')}),
         e.message.includes('this name')?el('button',{textContent:'Replace the old one',onclick:()=>{if(confirm('Replace the song that is already there?'))save('replace')}}):'')}
   };
   btn.onclick=()=>save();
-  card.replaceChildren(el('b',{textContent:name||'Song'}),audio,trim,form,el('label',{},'Cover picture (optional)',pick),art,
+  card.replaceChildren(el('b',{textContent:name||'Song'}),audio,trim,form,words.box,el('label',{},'Cover picture (optional)',pick),art,
     el('div',{className:'row'},btn,el('button',{textContent:'Cancel',onclick:()=>{
       audio.pause();cancelJob(job.id);card.replaceChildren(el('span',{className:'mu',textContent:`Cancelled "${name||'Song'}". Nothing was added.`}))}})),extra,msg);
-  draw();
+  draw();words.search();
 }
 $('#upd').onclick=async()=>{const b=$('#upd'),m=$('#updmsg');b.disabled=true;m.textContent='Updating…';
   try{m.textContent=(await api('/api/update',{})).message}catch(e){m.textContent=e.message}b.disabled=false};

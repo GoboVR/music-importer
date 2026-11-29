@@ -6,7 +6,7 @@ from pathlib import Path
 
 import mutagen
 from mutagen.flac import FLAC, Picture
-from mutagen.id3 import APIC, ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TRCK, ID3NoHeaderError
+from mutagen.id3 import APIC, ID3, USLT, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TRCK, ID3NoHeaderError
 from mutagen.mp4 import MP4, MP4Cover
 from mutagen.oggopus import OggOpus
 from mutagen.oggvorbis import OggVorbis
@@ -148,6 +148,143 @@ def have(songs, text):
     return any(a and t and f" {a} " in text and f" {t} " in text for a, t in songs)
 
 
+# ---------- lyrics (LRCLIB) ----------
+LRC_TIME = re.compile(r"\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\]")
+
+
+def find_lyrics(body):
+    title, artist, query = (str(body.get(k) or "").strip()[:200] for k in ("title", "artist", "q"))
+    short = re.sub(r"\s*[\(\[][^)\]]*[\)\]]", "", title).strip()
+    if query:
+        tries = [{"q": query}]
+    elif title:
+        tries = [{"track_name": t, "artist_name": artist} for t in dict.fromkeys((title, short)) if t]
+        tries.append({"q": f"{artist} {short or title}".strip()})
+    else:
+        raise Oops("Fill in the song title first.")
+    found = []
+    for params in tries:
+        req = urllib.request.Request("https://lrclib.net/api/search?" + urllib.parse.urlencode(params),
+                                     headers={"User-Agent": "music-importer/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                found = json.loads(r.read(4 * 1048576))
+        except Exception as e:
+            sys.stderr.write(f"lyrics search failed: {e!r}\n")
+            raise Oops("Couldn't reach the lyrics website. Try again in a moment.", 502)
+        found = [f for f in found if f.get("syncedLyrics") or f.get("plainLyrics")]
+        if found:
+            break
+    try:
+        length = float(body.get("duration") or 0)
+    except ValueError:
+        length = 0
+    # closest length first, timed lyrics before plain ones
+    found.sort(key=lambda f: (bool(length) and abs((f.get("duration") or 0) - length) > 3, not f.get("syncedLyrics")))
+    return {"items": [{"title": f.get("trackName"), "artist": f.get("artistName"), "album": f.get("albumName"),
+                       "duration": f.get("duration"), "synced": f.get("syncedLyrics") or "",
+                       "plain": f.get("plainLyrics") or ""} for f in found[:8]]}
+
+
+def shift_lrc(text, offset):
+    """Move timestamps earlier after the start of a song was cut off."""
+    out = []
+    for line in text.splitlines():
+        times = LRC_TIME.findall(line)
+        if not times:
+            out.append(line)
+            continue
+        words = LRC_TIME.sub("", line)
+        kept = [t for t in (int(m) * 60 + float(s) - offset for m, s in times) if t >= 0]
+        if kept:
+            out.append("".join(f"[{int(t // 60):02d}:{t % 60:05.2f}]" for t in kept) + words)
+    return "\n".join(out)
+
+
+def read_lyrics(data, start=0.0, end=0.0, total=0.0):
+    """(timed, plain) text from what the page sent. Both empty means none chosen."""
+    if not isinstance(data, dict):
+        return "", ""
+    clean = lambda k: re.sub(r"[\x00-\x08\x0b-\x1f]", "", str(data.get(k) or "").replace("\r\n", "\n"))[:20000].strip()
+    synced, plain = clean("synced"), clean("plain")
+    if not synced and LRC_TIME.search(plain):
+        synced, plain = plain, ""
+    length = float(data.get("duration") or 0)
+    # Shift only if the lyrics were timed for the uncut song, not for the part that was kept.
+    if synced and start and length and abs(length - total) < abs(length - (end - start)):
+        synced = shift_lrc(synced, start)
+    if synced and not plain:
+        plain = "\n".join(LRC_TIME.sub("", l).strip() for l in synced.splitlines() if LRC_TIME.search(l)).strip()
+    return synced, plain
+
+
+def embed_lyrics(path, text):
+    ext = path.suffix[1:].lower()
+    if ext in ("mp3", "aiff", "aif"):
+        if ext == "mp3":
+            try:
+                tags = ID3(path)
+            except ID3NoHeaderError:
+                tags = ID3()
+        else:
+            from mutagen.aiff import AIFF
+            a = AIFF(path)
+            if a.tags is None:
+                a.add_tags()
+            tags = a.tags
+        tags.delall("USLT")
+        if text:
+            tags.add(USLT(encoding=3, lang="eng", desc="", text=text))
+        tags.save(path) if ext == "mp3" else a.save()
+        return
+    if ext == "m4a":
+        a, key = MP4(path), "\xa9lyr"
+    elif ext in ("flac", "opus", "ogg"):
+        a, key = {"flac": FLAC, "opus": OggOpus, "ogg": OggVorbis}[ext](path), "lyrics"
+        if a.tags is None:
+            a.add_tags()
+    else:
+        return
+    if key in a:
+        del a[key]
+    if text:
+        a[key] = [text]
+    a.save()
+
+
+def trash(path):
+    TRASH.mkdir(exist_ok=True)
+    shutil.move(str(path), str(TRASH / f"{int(time.time())} {path.name}"))
+
+
+def write_lrc(song, synced):
+    """The .lrc file next to a song, which Music Assistant reads for scrolling lyrics."""
+    lrc = song.with_suffix(".lrc")
+    if lrc.exists():
+        trash(lrc)
+    if synced:
+        lrc.write_text(synced + "\n", encoding="utf-8")
+        os.chmod(lrc, 0o644)
+
+
+def set_lyrics(body):
+    """Change the lyrics of a song that was already added."""
+    with SAVE_LOCK:
+        rel = str(body.get("path") or "")
+        song = LIB / rel
+        if not rel or not any(h.get("path") == rel for h in history()) or not song.is_file() \
+                or not song.resolve().is_relative_to(LIB):
+            raise Oops("That song can't be changed here.")
+        synced, plain = read_lyrics(body.get("lyrics"))
+        if not plain and not synced:
+            raise Oops("Pick or paste some lyrics first.")
+        embed_lyrics(song, plain)
+        write_lrc(song, synced)
+        os.utime(song)  # so Music Assistant reads it again
+    sync()
+    return {"message": "Lyrics saved."}
+
+
 # ---------- updates ----------
 def update_downloader():
     out = run([sys.executable, str(APP / "bin/yt-dlp"), "--ignore-config", "-U"], 300).decode()
@@ -180,8 +317,9 @@ def remove(body):
             raise Oops("That song can't be removed here.")
         src = LIB / rel
         if src.is_file() and src.resolve().is_relative_to(LIB):
-            TRASH.mkdir(exist_ok=True)
-            shutil.move(str(src), str(TRASH / f"{int(time.time())} {src.name}"))
+            trash(src)
+            if src.with_suffix(".lrc").is_file():
+                trash(src.with_suffix(".lrc"))
             for folder in (src.parent, src.parent.parent):
                 if folder != LIB and folder.is_relative_to(LIB) and not any(folder.iterdir()):
                     folder.rmdir()
@@ -422,6 +560,9 @@ def save(body):
         out = convert(job, start, end)
         cover = (job["dir"] / "cover").read_bytes() if (job["dir"] / "cover").exists() else None
         write_tags(out, t, cover)
+        synced, plain = read_lyrics(body.get("lyrics"), start, end, job["duration"])
+        if plain:
+            embed_lyrics(out, plain)
         folder = LIB / safe(t["artist"], "Unknown Artist") / safe(t["album"], "Singles")
         name = (f"{int(t['track']):02d} - " if t["track"] else "") + safe(t["title"], "Song")
         if not folder.resolve().is_relative_to(LIB):
@@ -438,6 +579,7 @@ def save(body):
                 n += 1
         elif dest.exists() and mode != "replace":
             raise Oops("You already have a song with this name.", 409, exists=True)
+        write_lrc(dest, synced)  # before the song, so a scan finds both
         part = folder / f".{job['id']}.part"
         try:
             shutil.copyfile(out, part)
@@ -494,7 +636,7 @@ class Handler(BaseHTTPRequestHandler):
         return n
 
     def json_body(self):
-        return json.loads(self.rfile.read(self.body(65536)))
+        return json.loads(self.rfile.read(self.body(262144)))
 
     def handle_any(self):
         try:
@@ -572,6 +714,10 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/cancel":
             cancel(str(data.get("id")))
             return self.send(200, {})
+        if u.path == "/api/lyrics":
+            return self.send(200, find_lyrics(data))
+        if u.path == "/api/set-lyrics":
+            return self.send(200, set_lyrics(data))
         if u.path == "/api/save":
             return self.send(200, save(data))
         if u.path == "/api/update":
