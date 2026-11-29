@@ -186,6 +186,16 @@ def find_lyrics(body):
                        "plain": f.get("plainLyrics") or ""} for f in found[:8]]}
 
 
+def line_by_line(text):
+    """Drop word-by-word timing, which Music Assistant can't show. The line times stay."""
+    # a separate "<word:start:end|word:start:end>" line under each line
+    text = re.sub(r"(?m)^[ \t]*<.*:\d+(\.\d+)?:\d+(\.\d+)?>[ \t]*(\n|$)", "", text)
+    # times inside the line: "[00:01.00]<00:01.00>one <00:01.50>two"
+    text = re.sub(r"[ \t]*<\d{1,3}:\d{2}(\.\d{1,3})?>[ \t]*", " ", text)
+    text = re.sub(r"\{(agent:[^}\n]*|bg)\}", "", text)  # who is singing
+    return "\n".join(re.sub(r"^((\[[\d:.]+\])*) +| +$", r"\1", l) for l in text.split("\n"))
+
+
 def shift_lrc(text, offset):
     """Move timestamps earlier after the start of a song was cut off."""
     out = []
@@ -205,7 +215,8 @@ def read_lyrics(data, start=0.0, end=0.0, total=0.0):
     """(timed, plain) text from what the page sent. Both empty means none chosen."""
     if not isinstance(data, dict):
         return "", ""
-    clean = lambda k: re.sub(r"[\x00-\x08\x0b-\x1f]", "", str(data.get(k) or "").replace("\r\n", "\n"))[:20000].strip()
+    # converted before the length limit, since word timing makes lyrics several times longer
+    clean = lambda k: line_by_line(re.sub(r"[\x00-\x08\x0b-\x1f]", "", str(data.get(k) or "").replace("\r\n", "\n")))[:20000].strip()
     synced, plain = clean("synced"), clean("plain")
     if not synced and LRC_TIME.search(plain):
         synced, plain = plain, ""
