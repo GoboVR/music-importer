@@ -543,6 +543,7 @@ def save(body):
          for k in ("title", "artist", "album", "albumartist", "year", "track", "genre")}
     if not t["title"] or not t["artist"]:
         raise Oops("Please fill in the song title and the artist.")
+    t["albumartist"] = t["albumartist"] or t["artist"]  # or Music Assistant says "Various Artists"
     if t["year"] and not re.fullmatch(r"\d{4}", t["year"]):
         raise Oops("Year should be 4 numbers, like 1999.")
     if t["track"] and not re.fullmatch(r"\d{1,3}", t["track"]):
