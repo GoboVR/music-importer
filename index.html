@@ -17,6 +17,7 @@ label{display:block;margin:10px 0 0;color:var(--mu);font-size:.9rem}
 .drop{border:2px dashed var(--bd);border-radius:14px;padding:32px 12px;text-align:center;display:block;cursor:pointer}.drop.over{border-color:var(--ac)}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .msg{margin-top:10px}.bad{color:var(--bad)}.ok{color:var(--ok);font-weight:600}.mu{color:var(--mu)}
+.arts{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;margin-top:6px}.arts button{padding:4px;font-size:.75rem;font-weight:400;overflow:hidden}.arts button.on{border:3px solid var(--ac)}.arts img{width:100%;display:block}.arts span{display:block;max-height:3em;overflow:hidden}
 img.thumb{max-width:100%;max-height:180px;border-radius:9px}audio{width:100%;margin-top:8px}progress{width:100%;accent-color:var(--ac)}
 canvas{width:100%;height:72px;background:var(--sunk);border-radius:9px;touch-action:manipulation}input[type=range]{padding:0;accent-color:var(--ac)}
 [hidden]{display:none!important}
@@ -152,12 +153,14 @@ function albumCard(d){
   const picks=d.items.map(i=>[el('input',{type:'checkbox',checked:true,style:'width:auto'}),i]);
   const mode=el('select',{},el('option',{value:'synced',textContent:'Find them for each song (scrolling if possible)'}),
     el('option',{value:'plain',textContent:'Find them for each song (plain text only)'}),el('option',{value:'',textContent:'No lyrics from here'}));
+  const covers=artPicker(()=>({artist:artist.value,album:album.value,whole:true}),true);
+  artist.onchange=album.onchange=covers.search;
   const btn=el('button',{className:'main',textContent:'Add whole album'}),msg=el('div',{className:'msg'}),log=el('div',{className:'mu'});
   let stop={};
   const no=el('button',{textContent:'Cancel',hidden:true,onclick:()=>{stop.now=true;msg.textContent='Cancelling…'}});
   $('#linkList').append(el('div',{className:'card'},el('b',{textContent:'Add the whole album or playlist'}),
     el('label',{},'Artist *',artist),el('label',{},'Album',album),el('label',{},numbered,' Number the songs in this order'),
-    el('label',{},'Which lyrics do you want?',mode),
+    el('label',{},'Which lyrics do you want?',mode),covers.box,
     el('details',{},el('summary',{textContent:`Choose songs (${picks.length})`}),...picks.map(([c,i])=>el('label',{},c,' '+i.title))),
     el('div',{className:'row'},btn,no),msg,log));
   btn.onclick=async()=>{
@@ -179,7 +182,9 @@ function albumCard(d){
           if(m)lyrics={synced:mode.value=='synced'?m.synced:'',plain:m.plain,duration:m.duration};
           else log.append(el('div',{textContent:`${i.title}: added without lyrics (no close match).`}));
         }
-        await api('/api/save',{id:j.id,lyrics,tags:{title,artist:artist.value,album:album.value,track:numbered.checked?String(n):''}});
+        const art=covers.value();
+        if(art)await api('/api/use-art',{id:j.id,url:art});
+        await api('/api/save',{id:j.id,lyrics,album_art:!!art,tags:{title,artist:artist.value,album:album.value,track:numbered.checked?String(n):''}});
         added++;c.checked=false;
       }catch(e){if(!stop.now)log.append(el('div',{textContent:`${i.title}: ${e.message}`}))}
     }
@@ -203,6 +208,35 @@ function linkCard(i,now){
     }catch(e){bar.hidden=true;no.hidden=true;get.disabled=false;msg.className=stop.now?'msg mu':'msg bad';msg.textContent=e.message}
   };
   if(now)get.click();
+}
+
+// ----- cover pictures -----
+// Shows catalog covers. value() is the chosen picture's address, or '' to leave the song's own.
+function artPicker(info,auto){
+  const grid=el('div',{className:'arts'}),msg=el('div',{className:'mu'}),q=el('input',{placeholder:'Different words to search for'});
+  let chosen='',asked='',latest=0,touched=false,items=[];
+  const draw=()=>{
+    const tile=(url,label,pic)=>el('button',{type:'button',className:url==chosen?'on':'',title:label,
+      onclick:()=>{chosen=url;touched=true;draw()}},pic,el('span',{textContent:label}));
+    grid.replaceChildren(tile('','Keep current picture',''),
+      ...items.map(i=>tile(i.url,`${i.album||''} — ${i.artist}`,thumb(i.small))))};
+  const search=async words=>{
+    const body={...info(),q:words},key=JSON.stringify(body);
+    if(key==asked||!(words||body.artist.trim()))return;
+    asked=key;const mine=++latest;msg.textContent='Looking for cover pictures…';
+    try{const d=await api('/api/art',body);
+      if(mine!=latest)return;
+      items=d.items;
+      if(!touched||!items.some(i=>i.url==chosen))chosen=auto&&items[0]?.match?items[0].url:'';
+      msg.textContent=items.length?'':'No cover found. Try other words, or choose your own picture.';draw()}
+    catch(e){if(mine==latest){asked='';msg.textContent=e.message}}
+  };
+  q.onkeydown=e=>{if(e.key=='Enter')search(q.value.trim())};
+  draw();
+  const box=el('div',{},el('label',{textContent:'Which cover picture?'}),grid,msg,
+    el('details',{},el('summary',{textContent:'Search for other covers'}),q,
+      el('div',{className:'row'},el('button',{textContent:'Search',onclick:()=>search(q.value.trim())}))));
+  return {box,search:()=>search(''),value:()=>chosen,clear:()=>{chosen='';touched=true;draw()}};
 }
 
 // ----- lyrics -----
@@ -266,26 +300,29 @@ function editor(card,job,name){
   const art=el('img',{className:'thumb',hidden:!job.has_cover,src:job.has_cover?'/api/cover/'+job.id:''});
   const pick=el('input',{type:'file',accept:'image/jpeg,image/png'});
   const msg=el('div',{className:'msg'}),extra=el('div',{className:'row'});
-  pick.onchange=async()=>{try{await api('/api/cover/'+job.id,pick.files[0],{});art.src=URL.createObjectURL(pick.files[0]);art.hidden=false;msg.textContent=''}
+  pick.onchange=async()=>{try{await api('/api/cover/'+job.id,pick.files[0],{});art.src=URL.createObjectURL(pick.files[0]);art.hidden=false;covers.clear();msg.textContent=''}
     catch(e){msg.className='msg bad';msg.textContent=e.message;pick.value=''}};
   const btn=el('button',{className:'main',textContent:'Add to our music'});
   const words=lyricsPicker(()=>({title:f.title.value,artist:f.artist.value,duration:b-a}));
-  f.title.onchange=f.artist.onchange=words.search;
+  const covers=artPicker(()=>({title:f.title.value,artist:f.artist.value,album:f.album.value}),!card.closest('#file')||!job.has_cover);
+  f.title.onchange=f.artist.onchange=()=>{words.search();covers.search()};
+  f.album.onchange=covers.search;
   const save=async exists=>{
     if(!f.title.value.trim()||!f.artist.value.trim()){msg.className='msg bad';msg.textContent='Please fill in the song title and the artist.';return}
     btn.disabled=true;extra.replaceChildren();audio.pause();msg.className='msg mu';msg.textContent='Saving…';
     try{
-      const d=await api('/api/save',{id:job.id,start:a,end:b,exists,lyrics:words.value(),tags:Object.fromEntries(Object.entries(f).map(([k,i])=>[k,i.value]))});
+      if(covers.value())await api('/api/use-art',{id:job.id,url:covers.value()});
+      const d=await api('/api/save',{id:job.id,start:a,end:b,exists,album_art:!!covers.value(),lyrics:words.value(),tags:Object.fromEntries(Object.entries(f).map(([k,i])=>[k,i.value]))});
       card.replaceChildren(el('b',{textContent:f.title.value}),el('div',{className:'msg ok',textContent:'✅ '+d.message}));
     }catch(e){btn.disabled=false;msg.className='msg bad';msg.textContent=e.message;
       if(e.exists)extra.replaceChildren(el('button',{textContent:'Keep both',onclick:()=>save('both')}),
         e.message.includes('this name')?el('button',{textContent:'Replace the old one',onclick:()=>{if(confirm('Replace the song that is already there?'))save('replace')}}):'')}
   };
   btn.onclick=()=>save();
-  card.replaceChildren(el('b',{textContent:name||'Song'}),audio,trim,form,words.box,el('label',{},'Cover picture (optional)',pick),art,
+  card.replaceChildren(el('b',{textContent:name||'Song'}),audio,trim,form,words.box,art,covers.box,el('label',{},'Or use your own picture',pick),
     el('div',{className:'row'},btn,el('button',{textContent:'Cancel',onclick:()=>{
       audio.pause();cancelJob(job.id);card.replaceChildren(el('span',{className:'mu',textContent:`Cancelled "${name||'Song'}". Nothing was added.`}))}})),extra,msg);
-  draw();words.search();
+  draw();words.search();covers.search();
 }
 $('#upd').onclick=async()=>{const b=$('#upd'),m=$('#updmsg');b.disabled=true;m.textContent='Updating…';
   try{m.textContent=(await api('/api/update',{})).message}catch(e){m.textContent=e.message}b.disabled=false};

@@ -285,6 +285,56 @@ def set_lyrics(body):
     return {"message": "Lyrics saved."}
 
 
+# ---------- cover art (iTunes catalog) ----------
+def find_art(body):
+    artist, title, album, query = (str(body.get(k) or "").strip()[:200] for k in ("artist", "title", "album", "q"))
+    # an album name means album art; otherwise look the song up
+    kind = "album" if body.get("whole") else "song"
+    term = query or f"{artist} {album if kind == 'album' else title}".strip()
+    if not term:
+        return {"items": []}
+    url = "https://itunes.apple.com/search?" + urllib.parse.urlencode(
+        {"term": term, "media": "music", "entity": kind, "limit": 25})
+    try:
+        with urllib.request.urlopen(url, timeout=20) as r:
+            found = json.loads(r.read(4 * 1048576))["results"]
+    except Exception as e:
+        sys.stderr.write(f"cover search failed: {e!r}\n")
+        raise Oops("Couldn't look up cover pictures. Try again in a moment.", 502)
+    want_artist, want_album = norm(artist), norm(album)
+    items = {}
+    for f in found:
+        small = f.get("artworkUrl100")
+        if not small:
+            continue
+        a, c = norm(f.get("artistName")), norm(f.get("collectionName"))
+        match = bool(want_artist) and f" {want_artist} " in f" {a} "
+        items.setdefault(small, {"artist": f.get("artistName"), "album": f.get("collectionName"), "small": small,
+                                 "url": small.replace("100x100bb", "1000x1000bb"), "match": match,
+                                 "rank": (not match, not (want_album and c == want_album))})
+    return {"items": sorted(items.values(), key=lambda i: i["rank"])[:6]}
+
+
+def use_art(body):
+    """Put a picture picked from the catalog on a song that is waiting to be saved."""
+    job = JOBS.get(body.get("id"))
+    if not job:
+        raise Oops("This song expired. Please add it again.")
+    u = urllib.parse.urlparse(str(body.get("url") or ""))
+    if u.scheme != "https" or not (u.hostname or "").endswith(".mzstatic.com") or u.netloc != u.hostname:
+        raise Oops("That picture can't be used.")
+    try:
+        with urllib.request.urlopen(u.geturl(), timeout=30) as r:
+            data = r.read(10 * 1048576)
+    except Exception as e:
+        sys.stderr.write(f"cover download failed: {e!r}\n")
+        raise Oops("Couldn't download that cover picture. Try again.", 502)
+    if not image_mime(data):
+        raise Oops("That picture can't be used.")
+    (job["dir"] / "cover").write_bytes(data)
+    return {}
+
+
 # ---------- updates ----------
 def update_downloader():
     out = run([sys.executable, str(APP / "bin/yt-dlp"), "--ignore-config", "-U"], 300).decode()
@@ -320,6 +370,9 @@ def remove(body):
             trash(src)
             if src.with_suffix(".lrc").is_file():
                 trash(src.with_suffix(".lrc"))
+            art = src.parent / "cover.jpg"
+            if art.is_file() and not any(f.suffix[1:].lower() in AUDIO for f in src.parent.iterdir()):
+                trash(art)
             for folder in (src.parent, src.parent.parent):
                 if folder != LIB and folder.is_relative_to(LIB) and not any(folder.iterdir()):
                     folder.rmdir()
@@ -580,6 +633,10 @@ def save(body):
                 n += 1
         elif dest.exists() and mode != "replace":
             raise Oops("You already have a song with this name.", 409, exists=True)
+        art = folder / "cover.jpg"  # the album's own picture, so a song's isn't used for it
+        if body.get("album_art") and t["album"] and cover and image_mime(cover) == "image/jpeg" and not art.exists():
+            art.write_bytes(cover)
+            os.chmod(art, 0o644)
         write_lrc(dest, synced)  # before the song, so a scan finds both
         part = folder / f".{job['id']}.part"
         try:
@@ -715,6 +772,10 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/cancel":
             cancel(str(data.get("id")))
             return self.send(200, {})
+        if u.path == "/api/art":
+            return self.send(200, find_art(data))
+        if u.path == "/api/use-art":
+            return self.send(200, use_art(data))
         if u.path == "/api/lyrics":
             return self.send(200, find_lyrics(data))
         if u.path == "/api/set-lyrics":

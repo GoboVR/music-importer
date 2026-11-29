@@ -1,7 +1,7 @@
 # Music Importer
 A simple web app for adding songs to a family music library (made for Music Assistant and the Hearth
 dashboard): upload files, search by name or paste a link (whole albums too), trim, tag, pick lyrics
-(from [LRCLIB](https://lrclib.net)), save. Home network only; don't expose it to the internet.
+(from [LRCLIB](https://lrclib.net)) and cover art (from the iTunes catalog), save. Home network only; don't expose it to the internet.
 Only download music you have the right to download. MIT licensed.
 
 ## Install
