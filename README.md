@@ -1,4 +1,12 @@
 # Music Importer
+
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
+![Mostly coded by Claude Code](https://img.shields.io/badge/mostly%20coded%20by-Claude%20Code-D97757)
+![Last commit](https://img.shields.io/github/last-commit/GoboVR/music-importer)
+
+> [!WARNING]
+> **Mostly coded by Claude Code.** This project was written mostly by an AI coding assistant and only lightly reviewed by a human. It downloads files from the internet and writes into your music library, so read the code and test it in a sandbox first, and keep it on your home network.
 A simple web app for adding songs to a family music library (made for Music Assistant and the Hearth
 dashboard): upload files, search by name or paste a link (whole albums too), trim, tag, pick lyrics
 (from [LRCLIB](https://lrclib.net)) and cover art (from the iTunes catalog), save. Home network only; don't expose it to the internet.
