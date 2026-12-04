@@ -2,7 +2,7 @@
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
-![AI-assisted](https://img.shields.io/badge/AI--assisted-Claude%20Code-D97757)
+![AI-assisted](https://img.shields.io/badge/AI--assisted-Claude%20Code-D97757?logo=claude&logoColor=white)
 ![Last commit](https://img.shields.io/github/last-commit/GoboVR/music-importer)
 
 > [!WARNING]
