@@ -271,11 +271,15 @@ function lyricsPicker(info){
 
 // ----- trim + details -----
 function editor(card,job,name){
-  const dur=job.duration;let a=0,b=dur,stopAt=null;
+  const dur=job.duration;let a=0,b=dur,stopAt=null,segChecks=[];
+  const SB_NAMES={sponsor:'Sponsor',selfpromo:'Self-promotion',interaction:'Like/subscribe ask',intro:'Intro',outro:'Outro',preview:'Preview',music_offtopic:'Non-music part',filler:'Filler/tangent'};
+  const currentCuts=()=>segChecks.filter(([c])=>c.checked).map(([,s])=>[s.start,s.end]);
   const audio=el('audio',{controls:true,preload:'metadata',src:'/api/audio/'+job.id});
   const canvas=el('canvas',{width:600,height:72});
   const draw=()=>{const c=canvas.getContext('2d'),n=job.peaks.length,cs=getComputedStyle(document.body);c.clearRect(0,0,600,72);
-    job.peaks.forEach((p,k)=>{const t=k/n*dur;c.fillStyle=cs.getPropertyValue(t>=a&&t<=b?'--ac':'--bd');const h=Math.max(2,p*68);c.fillRect(k*600/n,36-h/2,Math.max(1,600/n),h)});
+    const cuts=currentCuts();
+    job.peaks.forEach((p,k)=>{const t=k/n*dur;const gone=cuts.some(([x,y])=>t>=x&&t<=y);
+      c.fillStyle=cs.getPropertyValue(gone?'--bad':(t>=a&&t<=b?'--ac':'--bd'));const h=Math.max(2,p*68);c.fillRect(k*600/n,36-h/2,Math.max(1,600/n),h)});
     c.fillStyle=cs.getPropertyValue('--tx');c.fillRect(audio.currentTime/dur*600,0,2,72)};
   canvas.onclick=e=>{audio.currentTime=e.offsetX/canvas.clientWidth*dur;draw()};
   const slider=v=>el('input',{type:'range',min:0,max:dur,step:0.1,value:v});
@@ -293,6 +297,14 @@ function editor(card,job,name){
       el('button',{textContent:'▶ Hear ending',onclick:()=>play(Math.max(a,b-5),b)}),
       el('button',{textContent:'Start here',onclick:()=>set(0,audio.currentTime)}),
       el('button',{textContent:'End here',onclick:()=>set(1,audio.currentTime)})));
+  const segs=Array.isArray(job.segments)?job.segments:[];
+  const sbBox=el('div',{});
+  if(segs.length){
+    segChecks=segs.map(s=>{const c=el('input',{type:'checkbox',checked:true,style:'width:auto'});c.onchange=draw;return [c,s]});
+    sbBox.append(el('div',{className:'mu',textContent:'Found by SponsorBlock. The checked parts will be cut out when you save.'}),
+      el('details',{open:true},el('summary',{textContent:`Non-music parts found (${segs.length})`}),
+        ...segChecks.map(([c,s])=>el('label',{},c,` ${SB_NAMES[s.category]||s.category}: ${clock(s.start)} – ${clock(s.end)}`))));
+  }
   const f={},field=(k,label,extra={})=>{f[k]=el('input',{value:(job.tags||{})[k]||'',maxLength:200,...extra});return el('label',{},label,f[k])};
   const form=el('div',{},field('title','Song title *'),field('artist','Artist *'),field('album','Album'),
     el('details',{},el('summary',{textContent:'More details (optional)'}),field('albumartist','Album artist'),
@@ -312,14 +324,14 @@ function editor(card,job,name){
     btn.disabled=true;extra.replaceChildren();audio.pause();msg.className='msg mu';msg.textContent='Saving…';
     try{
       if(covers.value())await api('/api/use-art',{id:job.id,url:covers.value()});
-      const d=await api('/api/save',{id:job.id,start:a,end:b,exists,album_art:!!covers.value(),lyrics:words.value(),tags:Object.fromEntries(Object.entries(f).map(([k,i])=>[k,i.value]))});
+      const d=await api('/api/save',{id:job.id,start:a,end:b,remove:currentCuts(),exists,album_art:!!covers.value(),lyrics:words.value(),tags:Object.fromEntries(Object.entries(f).map(([k,i])=>[k,i.value]))});
       card.replaceChildren(el('b',{textContent:f.title.value}),el('div',{className:'msg ok',textContent:'✅ '+d.message}));
     }catch(e){btn.disabled=false;msg.className='msg bad';msg.textContent=e.message;
       if(e.exists)extra.replaceChildren(el('button',{textContent:'Keep both',onclick:()=>save('both')}),
         e.message.includes('this name')?el('button',{textContent:'Replace the old one',onclick:()=>{if(confirm('Replace the song that is already there?'))save('replace')}}):'')}
   };
   btn.onclick=()=>save();
-  card.replaceChildren(el('b',{textContent:name||'Song'}),audio,trim,form,words.box,art,covers.box,el('label',{},'Or use your own picture',pick),
+  card.replaceChildren(el('b',{textContent:name||'Song'}),audio,trim,sbBox,form,words.box,art,covers.box,el('label',{},'Or use your own picture',pick),
     el('div',{className:'row'},btn,el('button',{textContent:'Cancel',onclick:()=>{
       audio.pause();cancelJob(job.id);card.replaceChildren(el('span',{className:'mu',textContent:`Cancelled "${name||'Song'}". Nothing was added.`}))}})),extra,msg);
   draw();words.search();covers.search();

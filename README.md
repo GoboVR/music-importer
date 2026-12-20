@@ -34,6 +34,8 @@ Then open http://your-server:8780. The paths below assume the folder is `~/music
   `ma_token` = a long-lived token from your Music Assistant profile, for an instant library scan
   (empty = Music Assistant finds songs on its own scheduled scan). Also `max_upload_mb`, `port`, `library`.
 - Songs removed in "Recently added" are moved to `trash/`, not deleted.
+- YouTube links show non-music parts (intro, outro and so on) from
+  [SponsorBlock](https://sponsor.ajay.app). Checked parts are cut out when the song is saved.
 - The downloader and Deno update themselves weekly. By hand: "Update downloader" button, or `python3 ~/music-importer/bin/yt-dlp -U`
 - Update the app: edit `app.py` / `index.html`, then restart (index.html needs no restart).
 - Temp files: `~/music-importer/tmp` (cleared on start and after 6 hours).

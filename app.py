@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Music Importer: add songs to the family music library. Standard library + mutagen."""
-import array, base64, hmac, json, os, re, secrets, shutil, signal, subprocess, sys, threading, time, urllib.parse, urllib.request
+import array, base64, hashlib, hmac, json, os, re, secrets, shutil, signal, subprocess, sys, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -184,6 +184,29 @@ def find_lyrics(body):
     return {"items": [{"title": f.get("trackName"), "artist": f.get("artistName"), "album": f.get("albumName"),
                        "duration": f.get("duration"), "synced": f.get("syncedLyrics") or "",
                        "plain": f.get("plainLyrics") or ""} for f in found[:8]]}
+
+
+def sponsor_segments(video_id):
+    """Non-music parts of a YouTube video, from SponsorBlock. Empty on any problem."""
+    cats = ["sponsor", "selfpromo", "interaction", "intro", "outro", "preview", "music_offtopic", "filler"]
+    prefix = hashlib.sha256(video_id.encode()).hexdigest()[:4]
+    url = "https://sponsor.ajay.app/api/skipSegments/" + prefix + "?" + urllib.parse.urlencode(
+        {"categories": json.dumps(cats)})
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "music-importer/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            found = json.loads(r.read(8 * 1048576))
+    except Exception as e:
+        sys.stderr.write(f"SponsorBlock lookup failed: {e!r}\n")
+        return []
+    for entry in found:
+        if entry.get("videoID") == video_id:
+            segs = [{"start": round(float(s["segment"][0]), 2), "end": round(float(s["segment"][1]), 2),
+                     "category": s.get("category") or ""}
+                    for s in entry.get("segments") or []
+                    if s.get("actionType", "skip") != "mute" and len(s.get("segment") or []) == 2]
+            return sorted(segs, key=lambda s: s["start"])
+    return []
 
 
 def line_by_line(text):
@@ -487,6 +510,10 @@ def fetch(job, url):
             if (job["dir"] / "dl.jpg").exists():
                 shutil.copy(job["dir"] / "dl.jpg", job["dir"] / "cover")
                 job["has_cover"] = True
+            if info.get("id") and (str(info.get("extractor_key") or "").startswith("Youtube")
+                                   or "youtube.com" in str(info.get("webpage_url") or "")
+                                   or "youtu.be" in str(info.get("webpage_url") or "")):
+                job["segments"] = sponsor_segments(info["id"])
             prepare(job)
     except Exception as e:
         sys.stderr.write(f"fetch failed: {e!r}\n")
@@ -570,10 +597,35 @@ def write_tags(path, t, cover):
         a.save()
 
 
-def convert(job, start, end):
-    """Cut and/or convert into a taggable format, without re-encoding when possible."""
+def kept_ranges(start, end, cuts):
+    """The parts of [start, end] left after taking out the cut pieces (seconds)."""
+    merged = []
+    for c in cuts or []:
+        try:
+            a, b = max(start, float(c[0])), min(end, float(c[1]))
+        except (TypeError, ValueError, IndexError):
+            continue
+        if b - a < 0.05:
+            continue
+        if merged and a <= merged[-1][1] + 0.05:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    ranges, pos = [], start
+    for a, b in merged:
+        if a > pos + 0.05:
+            ranges.append((pos, a))
+        pos = max(pos, b)
+    if end > pos + 0.05:
+        ranges.append((pos, end))
+    return ranges
+
+
+def convert(job, ranges):
+    """Cut (one or more kept pieces) and convert into a taggable format, without re-encoding when possible."""
     src, total = job["src"], job["duration"]
-    cut = start > 0.05 or end < total - 0.05
+    start, end = ranges[0]
+    cut = len(ranges) > 1 or start > 0.05 or end < total - 0.05
     ext = src.suffix[1:].lower()
     c = codec(src)
     copy = ["-c:a", "copy"]
@@ -594,8 +646,20 @@ def convert(job, start, end):
     else:
         out, args = "mp3", ["-c:a", "libmp3lame", "-b:a", "320k"]
     dest = job["dir"] / f"out.{out}"
-    trim = ["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}"] if cut else []
-    run(FF + ["-i", str(src)] + trim + ["-map", "0:a:0", "-map_metadata", "0"] + args + [str(dest)])
+    if len(ranges) == 1:
+        trim = ["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}"] if cut else []
+        run(FF + ["-i", str(src)] + trim + ["-map", "0:a:0", "-map_metadata", "0"] + args + [str(dest)])
+        return dest
+    # several pieces joined together: re-encode the audio
+    again = {"opus": ["-c:a", "libopus", "-b:a", "160k"], "m4a": ["-c:a", "aac", "-b:a", "256k"],
+             "ogg": ["-c:a", "libvorbis", "-q:a", "6"], "flac": ["-c:a", "flac"],
+             "mp3": ["-c:a", "libmp3lame", "-b:a", "320k"]}[out]
+    parts, labels = [], []
+    for i, (a, b) in enumerate(ranges):
+        parts.append(f"[0:a:0]atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS[a{i}]")
+        labels.append(f"[a{i}]")
+    fc = ";".join(parts) + ";" + "".join(labels) + f"concat=n={len(ranges)}:v=0:a=1[out]"
+    run(FF + ["-i", str(src), "-filter_complex", fc, "-map", "[out]", "-map_metadata", "0"] + again + [str(dest)])
     return dest
 
 
@@ -619,10 +683,14 @@ def save(body):
         raise Oops("Check the start and end times.")
     if not end - start >= 1:
         raise Oops("The end time has to be after the start time.")
+    cuts = body.get("remove") if isinstance(body.get("remove"), list) else []
+    ranges = kept_ranges(start, end, cuts)
+    if sum(b - a for a, b in ranges) < 1:
+        raise Oops("That would cut out all of the song.")
     with SAVE_LOCK:
         if body.get("exists") not in ("both", "replace") and (norm(t["artist"]), norm(t["title"])) in library_songs():
             raise Oops("You already have this song.", 409, exists=True)
-        out = convert(job, start, end)
+        out = convert(job, ranges)
         cover = (job["dir"] / "cover").read_bytes() if (job["dir"] / "cover").exists() else None
         write_tags(out, t, cover)
         synced, plain = read_lyrics(body.get("lyrics"), start, end, job["duration"])
