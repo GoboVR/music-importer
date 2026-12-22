@@ -7,21 +7,26 @@
 
 > [!WARNING]
 > **AI-assisted.** This project was written with an AI coding assistant and only lightly reviewed by a human. It downloads files from the internet and writes into your music library, so read the code and test it in a sandbox first, and keep it on your home network.
+
 A simple web app for adding songs to a family music library (made for Music Assistant and the Hearth
 dashboard): upload files, search by name or paste a link (whole albums too), trim, tag, pick lyrics
 (from [LRCLIB](https://lrclib.net)) and cover art (from the iTunes catalog), save. Home network only; don't expose it to the internet.
 Only download music you have the right to download. MIT licensed.
 
 ## Install
+
 Needs Python 3.11+, ffmpeg and mutagen (`apt install ffmpeg python3-mutagen`).
 
-    git clone https://github.com/GoboVR/music-importer && cd music-importer
-    mkdir bin && curl -L -o bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp
-    hearth add native music-importer --exec "/usr/bin/python3 $PWD/app.py" --workdir $PWD --title "Add Music" --port 8780 --memory-max 1G
+```sh
+git clone https://github.com/GoboVR/music-importer && cd music-importer
+mkdir bin && curl -L -o bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp
+hearth add native music-importer --exec "/usr/bin/python3 $PWD/app.py" --workdir $PWD --title "Add Music" --port 8780 --memory-max 1G
+```
 
 Then open http://your-server:8780. The paths below assume the folder is `~/music-importer`.
 
 ## Android app
+
 `android/` is a small wrapper with "Share to Add Music". Build it with `android/build.sh https://your-address`
 (needs a JDK and the Android SDK). Put the result at `android/out/add-music.apk` and phones can download it from
 `/add-music.apk`. Keep the signing key (`~/.music-importer-keys/`) for future updates.
